@@ -1,4 +1,5 @@
 package inputoutput
+
 import (
 	"errors"
 	"io"
@@ -11,9 +12,9 @@ import (
 
 func TestReadLines(t *testing.T) {
 	tests := []struct {
-		name string
+		name  string
 		input string
-		want []string
+		want  []string
 	}{
 		{
 			name:  "multiple lines",

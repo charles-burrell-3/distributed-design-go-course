@@ -64,10 +64,10 @@ func IsAdult(person Person) bool {
 }
 func FormatPerson(person Person) string {
 	/*
-		Name: Alice, Age: 30
-		 - Replace `Alice` with the person's actual name.
-	- Replace `30` with the person's actual age.
-	- Do not add additional text, whitespace, or punctuation.
+			Name: Alice, Age: 30
+			 - Replace `Alice` with the person's actual name.
+		- Replace `30` with the person's actual age.
+		- Do not add additional text, whitespace, or punctuation.
 	*/
 	return fmt.Sprintf("Name: %s, Age: %d", person.Name, person.Age)
 }

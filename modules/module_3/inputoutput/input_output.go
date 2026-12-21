@@ -8,7 +8,6 @@ import (
 	"os"
 )
 
-
 func ReadLines(reader io.Reader) ([]string, error) {
 	if reader == nil {
 		return nil, errors.New("reader is nil")
@@ -28,28 +27,28 @@ func ReadLines(reader io.Reader) ([]string, error) {
 }
 
 func WriteLines(writer io.Writer, lines []string) error {
-	if writer == nil{
+	if writer == nil {
 		return errors.New("writer is nil")
 	}
-	for _,line := range lines{
+	for _, line := range lines {
 		input := fmt.Sprintf("%s\n", line)
 		_, err := writer.Write([]byte(input))
-		if err != nil{
-			return err	
-		}	
+		if err != nil {
+			return err
+		}
 	}
-    return nil
+	return nil
 }
 
 func ReadFile(path string) (string, error) {
-	if path == ""{
-		return "", errors.New("file path is empty")	
+	if path == "" {
+		return "", errors.New("file path is empty")
 	}
-	content,err := os.ReadFile(path)
-	if err != nil{
+	content, err := os.ReadFile(path)
+	if err != nil {
 		return "", err
 	}
-    return string(content), nil
+	return string(content), nil
 }
 
 // WriteFile writes the supplied content to the specified file.
