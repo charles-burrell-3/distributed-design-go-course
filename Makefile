@@ -3,7 +3,7 @@
 GO := go
 
 # Define the directory and output binary for the primary application.
-MAIN_DIR := modules/module_3/main
+MAIN_DIR := main
 BIN_PATH := $(MAIN_DIR)/main
 
 # Locate every go.mod file in the repository, excluding .git.

@@ -3,29 +3,29 @@ package customtypes
 type CustomerID int
 type Temperature float64
 type Account struct {
-    Balance float64
+	Balance float64
 }
 type Customer struct {
-    ID        CustomerID
-    FirstName string
-    LastName  string
-    Active    bool
+	ID        CustomerID
+	FirstName string
+	LastName  string
+	Active    bool
 }
 
-func (id CustomerID) IsValid() bool{
+func (id CustomerID) IsValid() bool {
 	return id > 0
 
 }
-func (t Temperature) IsFreezing() bool{
+func (t Temperature) IsFreezing() bool {
 	return t <= 0
 }
-func (t Temperature) ToFahrenheit() float64{
+func (t Temperature) ToFahrenheit() float64 {
 	return float64((t * 9.0 / 5.0) + 32.0)
 }
-func (a Account) GetBalance() float64{
+func (a Account) GetBalance() float64 {
 	return a.Balance
 }
-func (a *Account) Deposit(amount float64) bool{
+func (a *Account) Deposit(amount float64) bool {
 	success := false
 	if amount > 0 {
 		success = true
@@ -33,7 +33,7 @@ func (a *Account) Deposit(amount float64) bool{
 	}
 	return success
 }
-func (a *Account) Withdraw(amount float64) bool{
+func (a *Account) Withdraw(amount float64) bool {
 	withdrawn := false
 	if amount > 0 && a.Balance >= amount {
 		withdrawn = true
