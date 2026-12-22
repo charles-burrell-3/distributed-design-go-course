@@ -1,0 +1,543 @@
+# OpenAPI Specification for the Customer API (OpenAPI 3.1.0)
+
+openapi: 3.1.0
+
+info:
+  title: Customer API
+  version: 1.0.0
+  description: |-
+    RESTful API for managing customer records.
+
+    ## Authentication and Required Headers
+
+    - All supported operations (`GET`, `POST`, `PATCH`, `DELETE`) require an API
+      key passed in the `X-API-KEY` header.
+    - All supported operations require `Accept: application/json`.
+    - Operations with a request body (`POST`, `PATCH`) require
+      `Content-Type: application/json`.
+
+    ## Validation Considerations (Schema vs. Application-Level)
+
+    This specification distinguishes between constraints enforced by the OpenAPI
+    schema and business rules enforced by the application implementation:
+
+    - **Schema-level validation**:
+      - Required fields (`first_name`, `last_name`, `email_address`) on `POST`
+        requests.
+      - Rejection of client-supplied `id` or unrecognized properties on `POST`
+        and `PATCH` requests via `additionalProperties: false`.
+      - String format validation (`format: email`) on `email_address` fields and
+        non-empty string checks (`minLength: 1`) on name fields.
+      - Optional fields on `PATCH` requests combined with `minProperties: 1` to
+        require at least one updatable field.
+    - **Application-level validation**:
+      - Uniqueness checks preventing duplicate `email_address` values across
+        customers (returns HTTP `409 Conflict`).
+      - Existence checks for customer IDs on `GET`, `PATCH`, and `DELETE`
+        (returns HTTP `404 Not Found`).
+      - API key verification against configured credentials (returns HTTP
+        `401 Unauthorized`).
+      - Additional domain-specific rules (such as whitespace trimming or email
+        normalization) enforced in service logic.
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+tags:
+  - name: Customers
+    description: Operations for creating, retrieving, updating, and deleting customers.
+
+paths:
+  /customers:
+    post:
+      tags:
+        - Customers
+      summary: Create a new customer
+      operationId: createCustomer
+      description: |-
+        Creates a new customer record and returns its internally generated ID.
+
+        Clients must not supply an `id` field in the request body; any unknown
+        or disallowed fields are rejected with HTTP `400 Bad Request`.
+
+        **Validation notes**:
+        - Schema validation enforces required fields (`first_name`, `last_name`,
+          `email_address`) and `email` format.
+        - Application-level validation checks for duplicate `email_address`
+          values and returns HTTP `409 Conflict` if the email is already in use.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AcceptHeader'
+        - $ref: '#/components/parameters/ContentTypeHeader'
+      requestBody:
+        required: true
+        description: Customer details for the new record (without an `id`).
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomerCreateRequest'
+            example:
+              first_name: Alice
+              last_name: Smith
+              email_address: alice.smith@example.com
+      responses:
+        '201':
+          description: Customer created successfully.
+          headers:
+            Location:
+              description: URI of the newly created customer resource.
+              schema:
+                type: string
+              example: /customers/1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerCreateResponse'
+              example:
+                id: 1
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /customers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/CustomerId'
+
+    get:
+      tags:
+        - Customers
+      summary: Retrieve a customer by ID
+      operationId: getCustomerById
+      description: Retrieves the customer resource identified by the path `id`.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AcceptHeader'
+      responses:
+        '200':
+          description: Customer retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+              example:
+                id: 1
+                first_name: Alice
+                last_name: Smith
+                email_address: alice.smith@example.com
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    patch:
+      tags:
+        - Customers
+      summary: Partially update a customer
+      operationId: updateCustomer
+      description: |-
+        Partially updates one or more fields of an existing customer.
+
+        **Validation notes**:
+        - All fields (`first_name`, `last_name`, `email_address`) are optional,
+          but at least one field must be provided (`minProperties: 1`; empty
+          objects are rejected with HTTP `400 Bad Request`).
+        - Clients may not modify `id` (`additionalProperties: false`).
+        - If `email_address` is supplied, its format is validated at the schema
+          level, while uniqueness against other existing customers is enforced
+          at the application level (HTTP `409 Conflict`).
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AcceptHeader'
+        - $ref: '#/components/parameters/ContentTypeHeader'
+      requestBody:
+        required: true
+        description: One or more customer fields to update.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomerUpdateRequest'
+            example:
+              email_address: alice.new@example.com
+      responses:
+        '200':
+          description: Customer updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerActionResponse'
+              example:
+                id: 1
+                message: Customer updated successfully.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    delete:
+      tags:
+        - Customers
+      summary: Delete a customer
+      operationId: deleteCustomer
+      description: Deletes the customer resource identified by the path `id`.
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AcceptHeader'
+      responses:
+        '200':
+          description: Customer deleted successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerActionResponse'
+              example:
+                id: 1
+                message: Customer deleted successfully.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '406':
+          $ref: '#/components/responses/NotAcceptable'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    put:
+      tags:
+        - Customers
+      summary: Full customer replacement (unsupported)
+      operationId: replaceCustomerUnsupported
+      description: >-
+        Full resource replacement via `PUT` is not supported by this API.
+        Clients should use `PATCH /customers/{id}` for partial updates instead.
+      security: []
+      responses:
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-KEY
+      description: API key required in the `X-API-KEY` request header for all supported operations.
+
+  parameters:
+    CustomerId:
+      name: id
+      in: path
+      required: true
+      description: Unique positive integer identifier of the customer.
+      schema:
+        type: integer
+        minimum: 1
+      example: 1
+
+    AcceptHeader:
+      name: Accept
+      in: header
+      required: true
+      description: Specifies the response media type expected by the client. Must be `application/json`.
+      schema:
+        type: string
+        enum:
+          - application/json
+      example: application/json
+
+    ContentTypeHeader:
+      name: Content-Type
+      in: header
+      required: true
+      description: Specifies the media type of the request body. Must be `application/json`.
+      schema:
+        type: string
+        enum:
+          - application/json
+      example: application/json
+
+  schemas:
+    Customer:
+      type: object
+      description: Complete representation of a customer resource.
+      additionalProperties: false
+      required:
+        - id
+        - first_name
+        - last_name
+        - email_address
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          readOnly: true
+          description: Internally generated unique identifier of the customer.
+          examples:
+            - 1
+        first_name:
+          type: string
+          minLength: 1
+          description: Customer's first name.
+          examples:
+            - Alice
+        last_name:
+          type: string
+          minLength: 1
+          description: Customer's last name.
+          examples:
+            - Smith
+        email_address:
+          type: string
+          format: email
+          description: Customer's unique email address.
+          examples:
+            - alice.smith@example.com
+
+    CustomerCreateRequest:
+      type: object
+      description: >-
+        Request payload for creating a customer. The `id` property is generated
+        internally by the server and is disallowed in the request body
+        (`additionalProperties: false`). Duplicate email detection is performed
+        at the application level.
+      additionalProperties: false
+      required:
+        - first_name
+        - last_name
+        - email_address
+      properties:
+        first_name:
+          type: string
+          minLength: 1
+          description: Customer's first name.
+          examples:
+            - Alice
+        last_name:
+          type: string
+          minLength: 1
+          description: Customer's last name.
+          examples:
+            - Smith
+        email_address:
+          type: string
+          format: email
+          description: Customer's email address. Must be valid email format and unique across customers.
+          examples:
+            - alice.smith@example.com
+
+    CustomerUpdateRequest:
+      type: object
+      description: >-
+        Request payload for partially updating a customer. All fields are
+        optional, but at least one field must be provided (`minProperties: 1`).
+        The `id` field cannot be supplied or modified (`additionalProperties: false`).
+        Duplicate email detection is performed at the application level.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        first_name:
+          type: string
+          minLength: 1
+          description: Updated first name of the customer.
+          examples:
+            - Alice
+        last_name:
+          type: string
+          minLength: 1
+          description: Updated last name of the customer.
+          examples:
+            - Johnson
+        email_address:
+          type: string
+          format: email
+          description: Updated email address of the customer. Must be valid email format and unique.
+          examples:
+            - alice.johnson@example.com
+
+    CustomerCreateResponse:
+      type: object
+      description: Response payload returned after creating a new customer.
+      additionalProperties: false
+      required:
+        - id
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          description: Internally generated unique identifier of the created customer.
+          examples:
+            - 1
+
+    CustomerActionResponse:
+      type: object
+      description: Reusable response payload returned after updating or deleting a customer.
+      additionalProperties: false
+      required:
+        - id
+        - message
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          description: Identifier of the affected customer.
+          examples:
+            - 1
+        message:
+          type: string
+          description: Confirmation message describing the completed operation.
+          examples:
+            - Customer updated successfully.
+            - Customer deleted successfully.
+
+    ErrorResponse:
+      type: object
+      description: Standard error response payload returned for client and server errors.
+      additionalProperties: false
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+          description: Short machine-readable error code.
+          examples:
+            - bad_request
+        message:
+          type: string
+          description: Human-readable explanation of the error.
+          examples:
+            - One or more request fields are invalid.
+        details:
+          type: array
+          description: Optional list of specific validation or error details.
+          items:
+            type: string
+          examples:
+            - - email_address must be a valid email address
+
+  responses:
+    BadRequest:
+      description: >-
+        Bad Request. Returned when the request is malformed, required fields are
+        missing, a PATCH body contains no fields, a disallowed field such as
+        `id` is provided, or field values fail schema validation (e.g., invalid
+        email format or non-integer ID).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: bad_request
+            message: Invalid request payload.
+            details:
+              - email_address must be a valid email address
+
+    Unauthorized:
+      description: Unauthorized. Returned when the `X-API-KEY` header is missing or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: unauthorized
+            message: Missing or invalid X-API-KEY header.
+
+    NotFound:
+      description: Not Found. Returned when no customer exists with the supplied ID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: not_found
+            message: Customer not found.
+
+    MethodNotAllowed:
+      description: Method Not Allowed. Returned when an unsupported HTTP method (such as `PUT`) is used.
+      headers:
+        Allow:
+          description: Comma-separated list of supported HTTP methods for this resource.
+          schema:
+            type: string
+          example: GET, PATCH, DELETE
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: method_not_allowed
+            message: HTTP PUT is not supported on this resource. Use PATCH for partial updates.
+
+    NotAcceptable:
+      description: Not Acceptable. Returned when the `Accept` header is missing or does not accept `application/json`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: not_acceptable
+            message: Accept header must allow application/json.
+
+    Conflict:
+      description: >-
+        Conflict. Returned by application-level validation when a business rule
+        is violated, such as supplying an `email_address` that already belongs
+        to another customer.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: conflict
+            message: A customer with this email_address already exists.
+
+    UnsupportedMediaType:
+      description: Unsupported Media Type. Returned when the `Content-Type` header is missing or not `application/json`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: unsupported_media_type
+            message: Content-Type header must be application/json.
+
+    InternalServerError:
+      description: Internal Server Error. Returned when an unexpected error occurs on the server.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: internal_server_error
+            message: An unexpected error occurred while processing the request.
