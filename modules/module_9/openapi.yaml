@@ -195,6 +195,7 @@ paths:
                       findings:
                         - type: EMAIL_ADDRESS
                           location:
+                            line_number: 1
                             start: 14
                             end: 31
                 failed:
@@ -257,6 +258,7 @@ paths:
                     findings:
                       - type: EMAIL_ADDRESS
                         location:
+                          line_number: 1
                           start: 14
                           end: 31
               markFailed:
@@ -353,22 +355,29 @@ components:
 
     FindingLocation:
       type: object
-      description: Character offset range identifying where a PII finding was detected.
+      description: Line number and character offset range identifying where a PII finding was detected.
       additionalProperties: false
       required:
+        - line_number
         - start
         - end
       properties:
+        line_number:
+          type: integer
+          minimum: 1
+          description: One-based line number where the finding was detected.
+          examples:
+            - 1
         start:
           type: integer
           minimum: 0
-          description: Inclusive zero-based start offset of the finding in the scanned content.
+          description: Inclusive zero-based start offset of the finding.
           examples:
             - 14
         end:
           type: integer
-          minimum: 0
-          description: Exclusive zero-based end offset of the finding in the scanned content.
+          minimum: 1
+          description: Exclusive zero-based end offset of the finding. Must be strictly greater than `start` (enforced at the application level).
           examples:
             - 31
 
