@@ -1,0 +1,557 @@
+# OpenAPI Specification for the DB Service (OpenAPI 3.1.0)
+
+openapi: 3.1.0
+
+info:
+  title: DB Service API
+  version: 1.0.0
+  description: |-
+    Internal HTTP API for persisting and managing PII scan job records,
+    deduplicating submissions by content fingerprint, and storing scan results
+    and job error metadata.
+
+    ## Operations
+
+    - **Create job** (`POST /jobs`): Create a new job record for a content
+      fingerprint, or return the existing `job_id` if the fingerprint already
+      exists.
+    - **Find by fingerprint** (`GET /jobs?fingerprint=...`): Look up an
+      existing job by fingerprint and return only its `job_id` (or `204 No
+      Content` when no match exists).
+    - **Get job** (`GET /jobs/{job_id}`): Retrieve a job's status, scan
+      results (if completed), and error information (if failed).
+    - **Update job** (`PATCH /jobs/{job_id}`): Transition a job's status and,
+      when applicable, record scan results or error information.
+
+    ## Job Lifecycle and Validation Rules
+
+    - Valid job statuses: `pending`, `running`, `completed`, `failed`.
+    - Valid status transitions:
+      - `pending` -> `running`
+      - `running` -> `completed`
+      - `running` -> `failed`
+    - `results` and `error` are always omitted when initially creating a job.
+    - `results` and `error` are only set when transitioning to `completed` or
+      `failed`:
+      - `completed` jobs have `results` and no `error`.
+      - `failed` jobs have `error` and no `results`.
+    - Scan `results.findings` must never contain raw detected PII values; only
+      finding metadata (such as type and location) is stored.
+    - Concurrent job creation for the same fingerprint may result in a
+      `409 Conflict` (`JOB_CONFLICT`) if a uniqueness conflict cannot be
+      resolved safely.
+
+    ## Operation Errors vs. Job Errors
+
+    - **Operation errors** (`ErrorResponse`) represent failures of a DB Service
+      API call itself (such as `INVALID_INPUT`, `JOB_NOT_FOUND`,
+      `JOB_CONFLICT`, `AUTH_FAILED`, or `INTERNAL_ERROR`) and are returned with
+      4xx/5xx HTTP status codes.
+    - **Job errors** (`JobError`) represent domain/processing failure details
+      persisted on a job record whose `status` is `failed`, and are returned
+      inside the `error` field of a successful `200 OK` response from `GET
+      /jobs/{job_id}`.
+
+servers:
+  - url: http://localhost:8081
+    description: Local development DB Service server
+
+security:
+  - ApiKeyAuth: []
+
+tags:
+  - name: Jobs
+    description: Persistence operations for scan jobs, fingerprint lookup, and status updates.
+
+paths:
+  /jobs:
+    post:
+      tags:
+        - Jobs
+      summary: Create a job
+      operationId: createJob
+      description: |-
+        Creates a new job record in `pending` status using the supplied content
+        `fingerprint`, or returns the existing `job_id` if a job with that
+        fingerprint already exists.
+
+        - Newly created jobs omit `results` and `error` and return `201 Created`.
+        - When the fingerprint already exists, the existing `job_id` is returned
+          with `200 OK`.
+        - If multiple clients attempt to create a job with the same fingerprint
+          concurrently and the uniqueness conflict cannot be resolved safely,
+          `409 Conflict` (`JOB_CONFLICT`) is returned.
+      requestBody:
+        required: true
+        description: Content fingerprint used to create or deduplicate the job.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobRequest'
+            example:
+              fingerprint: sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+      responses:
+        '201':
+          description: New job created successfully.
+          headers:
+            Location:
+              description: URI of the newly created job resource.
+              schema:
+                type: string
+              example: /jobs/job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobIdResponse'
+              example:
+                job_id: job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+        '200':
+          description: Existing job found for the supplied fingerprint.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobIdResponse'
+              example:
+                job_id: job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    get:
+      tags:
+        - Jobs
+      summary: Find a job by fingerprint
+      operationId: findJobByFingerprint
+      description: |-
+        Looks up an existing job using its unique content `fingerprint` and
+        returns only its `job_id`.
+
+        - If a matching job exists, returns `200 OK` with `{ "job_id": "..." }`.
+        - If no matching job exists for the given fingerprint, returns `204 No
+          Content` with an empty response body.
+        - If `fingerprint` is missing or empty, returns `400 Bad Request`
+          (`INVALID_INPUT`).
+      parameters:
+        - $ref: '#/components/parameters/FingerprintQuery'
+      responses:
+        '200':
+          description: Matching job found. Returns only the job ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobIdResponse'
+              example:
+                job_id: job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+        '204':
+          description: No matching job exists for the supplied fingerprint.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /jobs/{job_id}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+
+    get:
+      tags:
+        - Jobs
+      summary: Get a job
+      operationId: getJob
+      description: |-
+        Retrieves a job record by `job_id`, including its `status` and, when
+        applicable, its `results` (for `completed` jobs) or `error` (for
+        `failed` jobs).
+      responses:
+        '200':
+          description: Job retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+              examples:
+                pending:
+                  summary: Pending job
+                  value:
+                    job_id: job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+                    status: pending
+                completed:
+                  summary: Completed job with findings
+                  value:
+                    job_id: job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+                    status: completed
+                    results:
+                      findings:
+                        - type: EMAIL_ADDRESS
+                          location:
+                            start: 14
+                            end: 31
+                failed:
+                  summary: Failed job with error details
+                  value:
+                    job_id: job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+                    status: failed
+                    error:
+                      code: SCAN_FAILED
+                      message: Submitted content could not be decoded.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    patch:
+      tags:
+        - Jobs
+      summary: Update a job
+      operationId: updateJob
+      description: |-
+        Updates a job's `status` and, when supplied, its `results` or `error`
+        information.
+
+        **Validation and transition rules**:
+        - Allowed status transitions: `pending -> running`,
+          `running -> completed`, `running -> failed`.
+        - `completed` updates must include `results` and omit `error`.
+        - `failed` updates must include `error` and omit `results`.
+        - `running` updates must omit both `results` and `error`.
+        - Returns `204 No Content` on success.
+        - Returns `400 Bad Request` (`INVALID_INPUT`) for invalid input or an
+          invalid status transition/field combination.
+        - Returns `404 Not Found` (`JOB_NOT_FOUND`) if the job does not exist.
+        - Returns `409 Conflict` (`JOB_CONFLICT`) if the update conflicts with
+          the job's current persisted state.
+      requestBody:
+        required: true
+        description: New job status and optional scan results or job error details.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateJobRequest'
+            examples:
+              markRunning:
+                summary: Transition job from pending to running
+                value:
+                  status: running
+              markCompleted:
+                summary: Transition job from running to completed with scan results
+                value:
+                  status: completed
+                  results:
+                    findings:
+                      - type: EMAIL_ADDRESS
+                        location:
+                          start: 14
+                          end: 31
+              markFailed:
+                summary: Transition job from running to failed with error info
+                value:
+                  status: failed
+                  error:
+                    code: SCAN_FAILED
+                    message: Submitted content could not be decoded.
+      responses:
+        '204':
+          description: Job updated successfully.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-KEY
+      description: Internal service API key required to authenticate and authorize DB Service requests.
+
+  parameters:
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      description: Unique identifier of the job.
+      schema:
+        type: string
+        minLength: 1
+      example: job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+
+    FingerprintQuery:
+      name: fingerprint
+      in: query
+      required: true
+      description: Unique fingerprint identifying the submitted content.
+      schema:
+        type: string
+        minLength: 1
+      example: sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+
+  schemas:
+    JobStatus:
+      type: string
+      description: Lifecycle status of a scan job.
+      enum:
+        - pending
+        - running
+        - completed
+        - failed
+      examples:
+        - pending
+
+    CreateJobRequest:
+      type: object
+      description: Request payload for creating a job record from a content fingerprint.
+      additionalProperties: false
+      required:
+        - fingerprint
+      properties:
+        fingerprint:
+          type: string
+          minLength: 1
+          description: Unique fingerprint identifying the submitted content.
+          examples:
+            - sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+
+    JobIdResponse:
+      type: object
+      description: Response payload containing only a job's unique identifier.
+      additionalProperties: false
+      required:
+        - job_id
+      properties:
+        job_id:
+          type: string
+          minLength: 1
+          description: Unique identifier for the job.
+          examples:
+            - job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+
+    FindingLocation:
+      type: object
+      description: Character offset range identifying where a PII finding was detected.
+      additionalProperties: false
+      required:
+        - start
+        - end
+      properties:
+        start:
+          type: integer
+          minimum: 0
+          description: Inclusive zero-based start offset of the finding in the scanned content.
+          examples:
+            - 14
+        end:
+          type: integer
+          minimum: 0
+          description: Exclusive zero-based end offset of the finding in the scanned content.
+          examples:
+            - 31
+
+    Finding:
+      type: object
+      description: >-
+        Metadata describing a single detected PII occurrence. Must never include
+        the raw detected PII value.
+      additionalProperties: false
+      required:
+        - type
+        - location
+      properties:
+        type:
+          type: string
+          minLength: 1
+          description: Category of PII detected (for example, EMAIL_ADDRESS or PHONE_NUMBER).
+          examples:
+            - EMAIL_ADDRESS
+        location:
+          $ref: '#/components/schemas/FindingLocation'
+
+    ScanResults:
+      type: object
+      description: Scan results associated with a completed job.
+      additionalProperties: false
+      required:
+        - findings
+      properties:
+        findings:
+          type: array
+          description: List of PII findings detected during scanning (empty if no PII was found).
+          items:
+            $ref: '#/components/schemas/Finding'
+
+    JobError:
+      type: object
+      description: Error information stored against a failed job record.
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Machine-readable error code describing why the job failed.
+          examples:
+            - SCAN_FAILED
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable explanation of why the job failed.
+          examples:
+            - Submitted content could not be decoded.
+
+    JobResponse:
+      type: object
+      description: >-
+        Full job representation returned by Get job. Completed jobs include
+        `results` and omit `error`; failed jobs include `error` and omit
+        `results`; pending and running jobs omit both.
+      additionalProperties: false
+      required:
+        - job_id
+        - status
+      properties:
+        job_id:
+          type: string
+          minLength: 1
+          description: Unique identifier for the job.
+          examples:
+            - job_01J9X4K8M2N7Q5R3T6V9W1Y2Z3
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        results:
+          $ref: '#/components/schemas/ScanResults'
+        error:
+          $ref: '#/components/schemas/JobError'
+
+    UpdateJobRequest:
+      type: object
+      description: >-
+        Request payload for updating a job's status and optional scan results or
+        error information. Supply `results` only when `status` is `completed`
+        and `error` only when `status` is `failed`.
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        results:
+          $ref: '#/components/schemas/ScanResults'
+        error:
+          $ref: '#/components/schemas/JobError'
+
+    ErrorCode:
+      type: string
+      description: Machine-readable DB Service operation error code.
+      enum:
+        - INVALID_INPUT
+        - JOB_NOT_FOUND
+        - JOB_CONFLICT
+        - INTERNAL_ERROR
+        - AUTH_FAILED
+      examples:
+        - INVALID_INPUT
+
+    ErrorResponse:
+      type: object
+      description: Standard error payload returned when a DB Service operation fails.
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable description of the operation error.
+          examples:
+            - The supplied input is invalid.
+
+  responses:
+    BadRequest:
+      description: Bad Request. The supplied input does not satisfy operation requirements or violates transition/field rules.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: INVALID_INPUT
+            message: The supplied input is invalid.
+
+    Unauthorized:
+      description: Unauthorized. The request is missing valid authentication credentials.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: AUTH_FAILED
+            message: Authentication credentials are missing or invalid.
+
+    Forbidden:
+      description: Forbidden. The authenticated client is not authorized to perform this operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: AUTH_FAILED
+            message: Client is not authorized to perform this operation.
+
+    NotFound:
+      description: Not Found. No job record exists for the supplied job ID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: JOB_NOT_FOUND
+            message: No job exists with the specified job_id.
+
+    Conflict:
+      description: Conflict. The requested change conflicts with the current state of the record or an unresolvable uniqueness conflict occurred.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: JOB_CONFLICT
+            message: The requested operation conflicts with the current state of the job.
+
+    InternalServerError:
+      description: Internal Server Error. The DB Service encountered an unexpected persistence or internal failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            code: INTERNAL_ERROR
+            message: An unexpected internal error occurred while processing the request.
