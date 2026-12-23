@@ -1,0 +1,584 @@
+openapi: 3.1.0
+
+info:
+  title: PIISI API
+  description: |-
+    Public-facing HTTP API for the PII Service Interface (PIISI).
+
+    PIISI accepts Base64-encoded text content from clients, validates and
+    authenticates requests, coordinates job creation and deduplication with the
+    DB Service, publishes scan jobs to SQS for asynchronous processing by the
+    Scanner Service, and exposes a polling endpoint so clients can retrieve job
+    status and scan results.
+
+    ## Authentication and Headers
+
+    - All operations require an API key supplied in the `X-API-KEY` header.
+      - A missing `X-API-KEY` header returns `412 Precondition Failed`.
+      - An invalid `X-API-KEY` header returns `401 Unauthorized`.
+      - An authenticated client lacking permission returns `403 Forbidden`.
+    - All operations require `Accept: application/json`.
+    - `POST /jobs` requires `Content-Type: application/json`.
+
+    ## Job Lifecycle
+
+    Scan jobs progress through the following states:
+    - `pending` -> `processing` (non-terminal)
+    - `processing` -> `completed` or `failed` (terminal)
+
+    ## Privacy and Error Distinction
+
+    - Scan results (`results.findings`) include only finding categories and
+      location metadata (`line_number`, `start_index`, `end_index`) and never
+      expose raw detected PII values.
+    - **API errors** (`ApiError`) indicate failures of the HTTP request or
+      upstream dependencies and are returned with 4xx/5xx status codes.
+    - **Job errors** (`JobError`) describe processing failures persisted on a
+      job whose `status` is `failed` and are returned inside a `200 OK` polling
+      response (or `{}` when no job error is present).
+  version: 1.0.0
+
+servers:
+  - url: https://api.example.com
+    description: Production PIISI API server
+  - url: http://localhost:8080
+    description: Local development PIISI API server
+
+tags:
+  - name: Jobs
+    description: Operations for submitting content for PII scanning and polling scan job status and results.
+
+paths:
+  /jobs:
+    post:
+      tags:
+        - Jobs
+      summary: Submit content for scanning
+      operationId: submitScanJob
+      description: |-
+        Submits Base64-encoded text content for asynchronous PII scanning.
+
+        **Workflow**:
+        1. Validates required headers (`X-API-KEY`, `Accept`, `Content-Type`)
+           and request JSON structure.
+        2. Validates that `content` is a non-empty, valid Base64 string.
+        3. Computes a content fingerprint and checks or creates the job record
+           via the DB Service.
+        4. For a newly created job, publishes a scan message to SQS and returns
+           the assigned `job_id` (`201 Created`).
+        5. If an identical submission already exists, returns the existing
+           `job_id` (`200 OK`).
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AcceptHeader'
+        - $ref: '#/components/parameters/ContentTypeHeader'
+      requestBody:
+        required: true
+        description: JSON payload containing Base64-encoded text to scan for PII.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmissionRequest'
+            example:
+              content: dGVzdA==
+      responses:
+        '200':
+          description: Submission accepted and matched to an existing scan job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionResponse'
+              example:
+                job_id: job-12345
+        '201':
+          description: Scan job created and queued for asynchronous processing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionResponse'
+              example:
+                job_id: job-12345
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /jobs/{job_id}:
+    get:
+      tags:
+        - Jobs
+      summary: Retrieve a scan job
+      operationId: getScanJob
+      description: |-
+        Retrieves the current status, scan results, and job error information
+        for a previously submitted scan job.
+
+        **Polling behavior**:
+        - Clients should poll this endpoint while `status` is `pending` or
+          `processing`.
+        - Polling stops once `status` reaches a terminal state (`completed` or
+          `failed`).
+        - The response always includes `job_id`, `status`, `results` (with a
+          `findings` array), and `error` (`{}` when no failure occurred).
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/JobId'
+        - $ref: '#/components/parameters/AcceptHeader'
+      responses:
+        '200':
+          description: Scan job retrieved successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+              examples:
+                pending:
+                  summary: Pending job
+                  value:
+                    job_id: job-12345
+                    status: pending
+                    results:
+                      findings: []
+                    error: {}
+                processing:
+                  summary: Processing job
+                  value:
+                    job_id: job-12345
+                    status: processing
+                    results:
+                      findings: []
+                    error: {}
+                completedNoFindings:
+                  summary: Completed job with no findings
+                  value:
+                    job_id: job-12345
+                    status: completed
+                    results:
+                      findings: []
+                    error: {}
+                completedWithFindings:
+                  summary: Completed job with PII findings
+                  value:
+                    job_id: job-12345
+                    status: completed
+                    results:
+                      findings:
+                        - type: national_id
+                          location:
+                            line_number: 2
+                            start_index: 10
+                            end_index: 20
+                        - type: passport_number
+                          location:
+                            line_number: 5
+                            start_index: 4
+                            end_index: 13
+                    error: {}
+                failed:
+                  summary: Failed job
+                  value:
+                    job_id: job-12345
+                    status: failed
+                    results:
+                      findings: []
+                    error:
+                      code: SCAN_FAILED
+                      message: Failed to process job.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-KEY
+      description: API key required in the `X-API-KEY` header to authenticate the client.
+
+  parameters:
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      description: Unique identifier of the scan job to retrieve.
+      schema:
+        type: string
+        minLength: 1
+      example: job-12345
+
+    AcceptHeader:
+      name: Accept
+      in: header
+      required: true
+      description: Expected response media type. Must be `application/json`.
+      schema:
+        type: string
+        enum:
+          - application/json
+      example: application/json
+
+    ContentTypeHeader:
+      name: Content-Type
+      in: header
+      required: true
+      description: Media type of the request body. Must be `application/json`.
+      schema:
+        type: string
+        enum:
+          - application/json
+      example: application/json
+
+  schemas:
+    SubmissionRequest:
+      type: object
+      description: Request payload for submitting Base64-encoded content to be scanned for PII.
+      additionalProperties: false
+      required:
+        - content
+      properties:
+        content:
+          type: string
+          contentEncoding: base64
+          minLength: 1
+          description: >-
+            Base64-encoded text content to scan for PII. Must be a non-empty,
+            valid Base64 string; invalid Base64 returns `400 Bad Request` with
+            error code `INVALID_CONTENT`.
+          examples:
+            - dGVzdA==
+
+    SubmissionResponse:
+      type: object
+      description: Response payload returned after accepting a content scan submission.
+      additionalProperties: false
+      required:
+        - job_id
+      properties:
+        job_id:
+          type: string
+          minLength: 1
+          description: Unique identifier of the scan job associated with the submitted content.
+          examples:
+            - job-12345
+
+    JobResponse:
+      type: object
+      description: >-
+        Polling response representing a scan job's current state, results, and
+        error object. Always includes `job_id`, `status`, `results`, and
+        `error`.
+      additionalProperties: false
+      required:
+        - job_id
+        - status
+        - results
+        - error
+      properties:
+        job_id:
+          type: string
+          minLength: 1
+          description: Unique identifier of the scan job.
+          examples:
+            - job-12345
+        status:
+          type: string
+          description: >-
+            Current stage of the scan job. Non-terminal states: `pending`,
+            `processing`. Terminal states: `completed`, `failed`.
+          enum:
+            - pending
+            - processing
+            - completed
+            - failed
+          examples:
+            - completed
+        results:
+          $ref: '#/components/schemas/ScanResults'
+        error:
+          $ref: '#/components/schemas/JobError'
+
+    ScanResults:
+      type: object
+      description: Container holding the list of PII findings detected for a scan job.
+      additionalProperties: false
+      required:
+        - findings
+      properties:
+        findings:
+          type: array
+          description: >-
+            List of detected PII findings. Empty (`[]`) while the job is
+            `pending`, `processing`, `failed`, or `completed` with no PII found.
+          items:
+            $ref: '#/components/schemas/Finding'
+
+    Finding:
+      type: object
+      description: >-
+        Metadata for a single detected PII occurrence. Never contains the raw
+        detected PII value.
+      additionalProperties: false
+      required:
+        - type
+        - location
+      properties:
+        type:
+          type: string
+          description: Category of detected PII.
+          enum:
+            - national_id
+            - passport_number
+            - drivers_license
+          examples:
+            - national_id
+        location:
+          $ref: '#/components/schemas/FindingLocation'
+
+    FindingLocation:
+      type: object
+      description: >-
+        Line number and character offset range identifying where a PII finding
+        occurred within the decoded content.
+      additionalProperties: false
+      required:
+        - line_number
+        - start_index
+        - end_index
+      properties:
+        line_number:
+          type: integer
+          minimum: 1
+          description: One-based line number where the PII finding was detected.
+          examples:
+            - 2
+        start_index:
+          type: integer
+          minimum: 0
+          description: Inclusive zero-based starting character index of the finding on the line.
+          examples:
+            - 10
+        end_index:
+          type: integer
+          minimum: 1
+          description: >-
+            Exclusive zero-based ending character index of the finding on the
+            line. Must be strictly greater than `start_index` (enforced at the
+            application level).
+          examples:
+            - 20
+
+    JobError:
+      type: object
+      description: >-
+        Error information associated with a scan job. Represented as an empty
+        object (`{}`) when `status` is `pending`, `processing`, or `completed`,
+        and populated with `code` and `message` when `status` is `failed`.
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Stable, machine-readable code describing why job processing failed.
+          examples:
+            - SCAN_FAILED
+        message:
+          type: string
+          minLength: 1
+          description: Safe, human-readable explanation of why job processing failed.
+          examples:
+            - Failed to process job.
+
+    ApiErrorCode:
+      type: string
+      description: Stable, machine-readable PIISI API error code.
+      enum:
+        - INVALID_REQUEST
+        - INVALID_CONTENT
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - JOB_NOT_FOUND
+        - DEPENDENCY_UNAVAILABLE
+        - DEPENDENCY_TIMEOUT
+        - MESSAGE_PUBLISH_FAILED
+        - INTERNAL_ERROR
+      examples:
+        - INVALID_REQUEST
+
+    ApiError:
+      type: object
+      description: Standard error response returned by PIISI when an HTTP request fails.
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - status
+      properties:
+        code:
+          $ref: '#/components/schemas/ApiErrorCode'
+        message:
+          type: string
+          minLength: 1
+          description: Safe, human-readable explanation of the error.
+          examples:
+            - "Invalid request body: missing required fields"
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+          description: HTTP status code associated with the error.
+          examples:
+            - 400
+
+  responses:
+    BadRequest:
+      description: >-
+        Bad Request. Returned when the request is malformed, required fields
+        are missing (`INVALID_REQUEST`), or submitted content is not valid
+        Base64 (`INVALID_CONTENT`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            invalidRequest:
+              summary: Missing or malformed request fields
+              value:
+                code: INVALID_REQUEST
+                message: "Invalid request body: missing required fields"
+                status: 400
+            invalidContent:
+              summary: Invalid Base64 content
+              value:
+                code: INVALID_CONTENT
+                message: Submitted content is not valid Base64
+                status: 400
+
+    Unauthorized:
+      description: Unauthorized. Authentication failed because the supplied `X-API-KEY` is invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: UNAUTHORIZED
+            message: "Authentication failed: invalid API key"
+            status: 401
+
+    Forbidden:
+      description: Forbidden. The authenticated client is not permitted to access the requested resource.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: FORBIDDEN
+            message: Client is not permitted to access this resource
+            status: 403
+
+    NotFound:
+      description: Not Found. No scan job exists for the supplied `job_id`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: JOB_NOT_FOUND
+            message: Requested job does not exist
+            status: 404
+
+    PreconditionFailed:
+      description: Precondition Failed. A required request precondition such as the `X-API-KEY` header is missing.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: INVALID_REQUEST
+            message: Missing required X-API-KEY header
+            status: 412
+
+    InternalServerError:
+      description: >-
+        Internal Server Error. Returned when PIISI encounters an unhandled
+        internal error (`INTERNAL_ERROR`) or fails to confirm SQS message
+        publication (`MESSAGE_PUBLISH_FAILED`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            internalError:
+              summary: Unexpected internal error
+              value:
+                code: INTERNAL_ERROR
+                message: An unexpected internal error occurred
+                status: 500
+            messagePublishFailed:
+              summary: SQS message publication failure
+              value:
+                code: MESSAGE_PUBLISH_FAILED
+                message: Failed to publish message to SQS
+                status: 500
+
+    BadGateway:
+      description: Bad Gateway. An upstream dependency (such as the DB Service) returned an invalid response.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: INTERNAL_ERROR
+            message: Received an invalid response from DB Service
+            status: 502
+
+    ServiceUnavailable:
+      description: Service Unavailable. A required upstream dependency (DB Service or SQS) is unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: DEPENDENCY_UNAVAILABLE
+            message: DB Service is unavailable
+            status: 503
+
+    GatewayTimeout:
+      description: Gateway Timeout. An upstream dependency (such as the DB Service) did not respond in time.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: DEPENDENCY_TIMEOUT
+            message: DB Service request timed out
+            status: 504
